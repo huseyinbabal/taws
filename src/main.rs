@@ -846,18 +846,6 @@ fn render_sso_standalone(f: &mut ratatui::Frame, sso_state: &SsoLoginState) {
             verification_uri,
             ..
         } => {
-            // Size the dialog so the full URL fits when wrapped onto its own lines
-            let dialog_width = centered_rect(70, 0, area).width;
-            let inner_width = dialog_width.saturating_sub(2).max(1) as usize;
-            let url_rows = verification_uri
-                .chars()
-                .count()
-                .div_ceil(inner_width)
-                .max(1) as u16;
-            let dialog_height = (10 + url_rows).min(area.height);
-            let dialog_area = centered_rect(70, dialog_height, area);
-            f.render_widget(Clear, dialog_area);
-
             let text = vec![
                 Line::from(Span::styled(
                     "<Waiting for SSO Authentication>",
@@ -894,6 +882,20 @@ fn render_sso_standalone(f: &mut ratatui::Frame, sso_state: &SsoLoginState) {
                     Style::default().fg(Color::DarkGray),
                 )),
             ];
+
+            // Size the dialog so every line fits once wrapped, so the full URL
+            // and the hint below it stay visible on narrow terminals too
+            let dialog_width = centered_rect(70, 0, area).width;
+            let inner_width = dialog_width.saturating_sub(2).max(1) as usize;
+            let content_rows: usize = text
+                .iter()
+                .map(|line| line.width().div_ceil(inner_width).max(1))
+                .sum();
+            let dialog_height = u16::try_from(content_rows + 2)
+                .unwrap_or(u16::MAX)
+                .min(area.height);
+            let dialog_area = centered_rect(70, dialog_height, area);
+            f.render_widget(Clear, dialog_area);
 
             let block = Block::default()
                 .borders(Borders::ALL)
