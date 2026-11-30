@@ -193,9 +193,6 @@ fn render_sso_dialog(f: &mut Frame, app: &App) {
             verification_uri,
             ..
         } => {
-            let area = centered_rect(70, 12, f.area());
-            f.render_widget(Clear, area);
-
             let text = vec![
                 Line::from(Span::styled(
                     "<Waiting for SSO Authentication>",
@@ -218,10 +215,14 @@ fn render_sso_dialog(f: &mut Frame, app: &App) {
                             .add_modifier(Modifier::BOLD),
                     ),
                 ]),
-                Line::from(vec![
-                    Span::styled("URL: ", Style::default().fg(Color::DarkGray)),
-                    Span::styled(verification_uri, Style::default().fg(Color::Blue)),
-                ]),
+                Line::from(Span::styled("URL:", Style::default().fg(Color::DarkGray))),
+                // Left-aligned and wrapped so the whole URL is visible and its
+                // rows line up for copying
+                Line::from(Span::styled(
+                    verification_uri,
+                    Style::default().fg(Color::Blue),
+                ))
+                .left_aligned(),
                 Line::from(""),
                 Line::from(Span::styled(
                     "Waiting... (Press Esc to cancel)",
@@ -229,13 +230,28 @@ fn render_sso_dialog(f: &mut Frame, app: &App) {
                 )),
             ];
 
+            // Size the dialog so every line fits once wrapped, so the full URL
+            // and the hint below it stay visible on narrow terminals too
+            let dialog_width = centered_rect(70, 0, f.area()).width;
+            let inner_width = dialog_width.saturating_sub(2).max(1) as usize;
+            let content_rows: usize = text
+                .iter()
+                .map(|line| line.width().div_ceil(inner_width).max(1))
+                .sum();
+            let dialog_height = u16::try_from(content_rows + 2)
+                .unwrap_or(u16::MAX)
+                .min(f.area().height);
+            let area = centered_rect(70, dialog_height, f.area());
+            f.render_widget(Clear, area);
+
             let block = Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(Color::Yellow));
 
             let paragraph = Paragraph::new(text)
                 .block(block)
-                .alignment(Alignment::Center);
+                .alignment(Alignment::Center)
+                .wrap(Wrap { trim: false });
 
             f.render_widget(paragraph, area);
         }
