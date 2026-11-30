@@ -771,7 +771,7 @@ fn render_sso_standalone(f: &mut ratatui::Frame, sso_state: &SsoLoginState) {
         layout::{Alignment, Constraint, Direction, Layout, Rect},
         style::{Color, Modifier, Style},
         text::{Line, Span},
-        widgets::{Block, Borders, Clear, Paragraph},
+        widgets::{Block, Borders, Clear, Paragraph, Wrap},
     };
 
     fn centered_rect(percent_x: u16, height: u16, r: Rect) -> Rect {
@@ -846,7 +846,16 @@ fn render_sso_standalone(f: &mut ratatui::Frame, sso_state: &SsoLoginState) {
             verification_uri,
             ..
         } => {
-            let dialog_area = centered_rect(70, 12, area);
+            // Size the dialog so the full URL fits when wrapped onto its own lines
+            let dialog_width = centered_rect(70, 0, area).width;
+            let inner_width = dialog_width.saturating_sub(2).max(1) as usize;
+            let url_rows = verification_uri
+                .chars()
+                .count()
+                .div_ceil(inner_width)
+                .max(1) as u16;
+            let dialog_height = (10 + url_rows).min(area.height);
+            let dialog_area = centered_rect(70, dialog_height, area);
             f.render_widget(Clear, dialog_area);
 
             let text = vec![
@@ -871,10 +880,14 @@ fn render_sso_standalone(f: &mut ratatui::Frame, sso_state: &SsoLoginState) {
                             .add_modifier(Modifier::BOLD),
                     ),
                 ]),
-                Line::from(vec![
-                    Span::styled("URL: ", Style::default().fg(Color::DarkGray)),
-                    Span::styled(verification_uri, Style::default().fg(Color::Blue)),
-                ]),
+                Line::from(Span::styled("URL:", Style::default().fg(Color::DarkGray))),
+                // Left-aligned and wrapped so the whole URL is visible and its
+                // rows line up for copying
+                Line::from(Span::styled(
+                    verification_uri,
+                    Style::default().fg(Color::Blue),
+                ))
+                .left_aligned(),
                 Line::from(""),
                 Line::from(Span::styled(
                     "Waiting... (Press Esc to cancel)",
@@ -888,7 +901,8 @@ fn render_sso_standalone(f: &mut ratatui::Frame, sso_state: &SsoLoginState) {
 
             let paragraph = Paragraph::new(text)
                 .block(block)
-                .alignment(Alignment::Center);
+                .alignment(Alignment::Center)
+                .wrap(Wrap { trim: false });
             f.render_widget(paragraph, dialog_area);
         }
 
