@@ -14,6 +14,15 @@ use serde_json::Value;
 
 pub struct QueryProtocolHandler;
 
+/// Filter values arrive as a string (one value) or an array (several values).
+fn filter_values(value: &Value) -> Vec<&str> {
+    match value {
+        Value::String(s) => vec![s.as_str()],
+        Value::Array(arr) => arr.iter().filter_map(|v| v.as_str()).collect(),
+        _ => Vec::new(),
+    }
+}
+
 impl QueryProtocolHandler {
     /// Execute the API request (async implementation)
     pub async fn execute_impl(
@@ -77,17 +86,16 @@ impl QueryProtocolHandler {
 
                 // Handle tag filters (format: "tag:KeyName" -> Filter.N.Name=tag:KeyName, Filter.N.Value.1=value)
                 if key.starts_with("tag:") {
-                    if let Value::Array(arr) = value {
+                    let values = filter_values(value);
+                    if !values.is_empty() {
                         // Add Filter.N.Name=tag:KeyName
                         query_params.push((format!("Filter.{}.Name", filter_index), key.clone()));
                         // Add Filter.N.Value.M for each value
-                        for (i, item) in arr.iter().enumerate() {
-                            if let Some(s) = item.as_str() {
-                                query_params.push((
-                                    format!("Filter.{}.Value.{}", filter_index, i + 1),
-                                    s.to_string(),
-                                ));
-                            }
+                        for (i, s) in values.iter().enumerate() {
+                            query_params.push((
+                                format!("Filter.{}.Value.{}", filter_index, i + 1),
+                                s.to_string(),
+                            ));
                         }
                         filter_index += 1;
                     }
@@ -97,32 +105,26 @@ impl QueryProtocolHandler {
                 // Handle owner filter for AMIs (format: "owner:VALUE" -> Owner.N=VALUE)
                 // Supports: self, amazon, aws-marketplace, or AWS account ID
                 if key.starts_with("owner:") {
-                    if let Value::Array(arr) = value {
-                        for item in arr.iter() {
-                            if let Some(s) = item.as_str() {
-                                query_params
-                                    .push((format!("Owner.{}", owner_index), s.to_string()));
-                                owner_index += 1;
-                            }
-                        }
+                    for s in filter_values(value) {
+                        query_params.push((format!("Owner.{}", owner_index), s.to_string()));
+                        owner_index += 1;
                     }
                     continue;
                 }
 
                 // Handle generic filters (format: "filter:key" -> Filter.N.Name=key, Filter.N.Value.1=value)
                 if let Some(filter_key) = key.strip_prefix("filter:") {
-                    if let Value::Array(arr) = value {
+                    let values = filter_values(value);
+                    if !values.is_empty() {
                         query_params.push((
                             format!("Filter.{}.Name", filter_index),
                             filter_key.to_string(),
                         ));
-                        for (i, item) in arr.iter().enumerate() {
-                            if let Some(s) = item.as_str() {
-                                query_params.push((
-                                    format!("Filter.{}.Value.{}", filter_index, i + 1),
-                                    s.to_string(),
-                                ));
-                            }
+                        for (i, s) in values.iter().enumerate() {
+                            query_params.push((
+                                format!("Filter.{}.Value.{}", filter_index, i + 1),
+                                s.to_string(),
+                            ));
                         }
                         filter_index += 1;
                     }
@@ -238,5 +240,15 @@ mod tests {
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["instanceId"], "i-12345");
+    }
+
+    #[test]
+    fn test_filter_values_single_string_and_array() {
+        assert_eq!(filter_values(&Value::String("msd".into())), vec!["msd"]);
+        assert_eq!(
+            filter_values(&serde_json::json!(["a", "b"])),
+            vec!["a", "b"]
+        );
+        assert!(filter_values(&Value::Null).is_empty());
     }
 }
