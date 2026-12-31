@@ -5,9 +5,13 @@
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tracing::{debug, warn};
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// User configuration stored on disk
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -57,19 +61,26 @@ impl Config {
         Self::default()
     }
 
-    /// Save config to disk
+    /// Save config to disk atomically
     pub fn save(&self) -> Result<()> {
         let path = Self::config_path();
+        self.save_to(&path)
+    }
+
+    /// Save config to a specific path atomically via sibling temp file + fsync + rename
+    fn save_to(&self, path: &Path) -> Result<()> {
         debug!("Saving config to {:?}", path);
 
         // Ensure parent directory exists
-        if let Some(parent) = path.parent() {
-            debug!("Creating parent directory: {:?}", parent);
-            fs::create_dir_all(parent)?;
-        }
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        debug!("Creating parent directory: {:?}", parent);
+        fs::create_dir_all(parent)?;
 
         let contents = serde_yaml::to_string(self)?;
-        fs::write(&path, contents)?;
+        write_atomic(path, parent, contents.as_bytes())?;
         debug!("Config saved successfully: {:?}", self);
 
         Ok(())
@@ -149,6 +160,55 @@ impl Config {
     }
 }
 
+/// Write `bytes` to `path` atomically by writing to a unique sibling temp file,
+/// syncing to disk, and renaming over `path`. Preserves existing file permissions
+/// on Unix and removes the temp file on error.
+fn write_atomic(path: &Path, parent: &Path, bytes: &[u8]) -> Result<()> {
+    let existing_perms = fs::metadata(path).ok().map(|m| m.permissions());
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.yaml");
+    let pid = std::process::id();
+
+    let (tmp_path, mut file) = loop {
+        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{file_name}.tmp.{pid}.{seq}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => break (candidate, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    };
+
+    let write_res = (|| -> Result<()> {
+        if let Some(perms) = existing_perms {
+            file.set_permissions(perms)?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    drop(file);
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e.into());
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,5 +260,53 @@ mod tests {
         config.add_recent_region("r5");
         assert_eq!(config.recently_used_regions.len(), 6);
         assert_eq!(config.recently_used_regions[0], "r5");
+    }
+
+    #[test]
+    fn test_save_to_atomic_roundtrip_and_no_temp_leftovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("config.yaml");
+
+        let config = Config {
+            profile: Some("prod".to_string()),
+            region: Some("us-west-2".to_string()),
+            last_resource: Some("s3-buckets".to_string()),
+            recently_used_regions: vec!["us-west-2".to_string()],
+        };
+        config.save_to(&path).unwrap();
+
+        let loaded: Config = serde_yaml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(loaded.profile, config.profile);
+        assert_eq!(loaded.region, config.region);
+
+        let entries: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, vec!["config.yaml"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_save_to_preserves_existing_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+
+        let mut config = Config {
+            profile: Some("initial".to_string()),
+            ..Config::default()
+        };
+        config.save_to(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        config.profile = Some("updated".to_string());
+        config.save_to(&path).unwrap();
+
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let loaded: Config = serde_yaml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(loaded.profile.as_deref(), Some("updated"));
     }
 }
